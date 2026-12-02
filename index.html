@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgNTEyIDUxMiIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iYmcxIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzE2MzQ1YyIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzBkMjM0MCIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPHJlY3Qgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiIHJ4PSIxMTUiIGZpbGw9InVybCgjYmcxKSIvPgogIDxjaXJjbGUgY3g9IjI1NiIgY3k9IjI1NiIgcj0iMTUwIiBmaWxsPSJub25lIiBzdHJva2U9IiNjOWEyMjciIHN0cm9rZS13aWR0aD0iMjIiLz4KICA8cGF0aCBkPSJNMTg4IDI2NCBsNDYgNDYgbDkyIC0xMDgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2M5YTIyNyIgc3Ryb2tlLXdpZHRoPSIzNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+Cjwvc3ZnPgo=" />
 <title>Checador de Comissão — Rede Gazeta</title>
 <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
 <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -426,14 +427,23 @@ function reconcile(txtBlocks, totvsRows, nfList, tol){
   var nfMeta = (nfList || []).map(function(nf, i){
     var resolved = [], vias = {};
     function key(r){ return r.empCode + "|" + r.numeroComissao; }
-    // 1) número da comissão/título no texto
+    // confirma que o nº casado é mesmo desta comissão: empresa (tomador) OU valor tem que bater.
+    // evita que um número solto no texto (telefone, CEP, nº errado) roube a nota.
+    function confirmaEmpresaOuValor(r){
+      var empHit = nameInText(r.empNome, nf.textUpper);
+      var valHit = (nf.moneys || []).some(function(v){
+        return [r.bruto, r.liquido, r.valorTotvs].some(function(x){ return !isNaN(x) && Math.abs(v - x) <= tol; });
+      });
+      return empHit || valHit;
+    }
+    // 1) número da comissão/título no texto (com confirmação de empresa ou valor)
     results.forEach(function(r){
-      if(numInText(r.numeroComissao, nf.textUpper)){ resolved.push(r); vias[key(r)] = "comissão"; }
+      if(numInText(r.numeroComissao, nf.textUpper) && confirmaEmpresaOuValor(r)){ resolved.push(r); vias[key(r)] = "comissão"; }
     });
     // 2) número da fatura (item do relatório) no texto — para os que ainda não casaram
     results.forEach(function(r){
       if(vias[key(r)]) return;
-      if((r.faturas || []).some(function(f){ return numInText(f, nf.textUpper); })){ resolved.push(r); vias[key(r)] = "fatura"; }
+      if((r.faturas || []).some(function(f){ return numInText(f, nf.textUpper); }) && confirmaEmpresaOuValor(r)){ resolved.push(r); vias[key(r)] = "fatura"; }
     });
     // 2b) número digitado manualmente pelo usuário (para NFs sem leitura)
     if(nf.manualNum){
@@ -1174,7 +1184,7 @@ function App(){
       <header>
         <div className="bar"></div>
         <div>
-          <h1>Checador de Comissão Registrada <span style={{fontSize:12,fontWeight:600,color:"var(--gold)",verticalAlign:"middle"}}>v24</span></h1>
+          <h1>Checador de Comissão Registrada <span style={{fontSize:12,fontWeight:600,color:"var(--gold)",verticalAlign:"middle"}}>v26</span></h1>
           <p>Demonstrativo (TXT) × TOTVS (CO) × Nota Fiscal / Relatório de comissão · Rede Gazeta</p>
         </div>
       </header>
