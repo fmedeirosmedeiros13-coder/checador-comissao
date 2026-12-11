@@ -349,9 +349,22 @@ function nameOverlap(a,b){
 function nameCompact(s){
   return deburr(String(s||"").toUpperCase()).replace(/\b(LTDA|EIRELI|EPP|ME|S\/?A|S\.A)\b/g,"").replace(/[^A-Z0-9]/g,"");
 }
+// apelidos de razão social: nome no relatório (forma compacta) -> nome(s) equivalentes no documento
+// ex.: no relatório vem "B&P LTDA", mas a NF é emitida como "JPCOM LTDA" — mesma agência, não é divergência
+// a lista é confirmada pelo usuário na tela (botão "Confirmar: mesma empresa") e fica salva no navegador
+var ALIAS_KEY = "checador_nomes_equivalentes";
+var ALIAS_PADRAO = { "BP": { rel: "B&P LTDA", docs: ["JPCOM LTDA"] } };
+function loadAliases(){
+  try{ var raw = localStorage.getItem(ALIAS_KEY); if(raw){ var o = JSON.parse(raw); if(o && typeof o === "object") return o; } }catch(e){}
+  return JSON.parse(JSON.stringify(ALIAS_PADRAO));
+}
+function saveAliases(o){ try{ localStorage.setItem(ALIAS_KEY, JSON.stringify(o)); }catch(e){} }
+var NAME_ALIASES = loadAliases();
+function nameAliases(comisNome){ var a = NAME_ALIASES[nameCompact(comisNome)]; return (a && a.docs) || []; }
 // nome do comissionado aparece no texto da NF? (à prova de layout)
-function nameInText(comisNome, textUpper){
+function nameInText(comisNome, textUpper, semApelido){
   if(!textUpper) return false;
+  if(!semApelido && nameAliases(comisNome).some(function(a){ return nameInText(a, textUpper); })) return true;
   var toks = nameTokens(comisNome);
   if(toks.length){
     var hit = 0;
@@ -366,6 +379,7 @@ function nameInText(comisNome, textUpper){
 // versão frouxa: basta 1 token distintivo — usada só no fallback (já exige valor+empresa)
 function nameInTextLoose(comisNome, textUpper){
   if(!textUpper) return false;
+  if(nameAliases(comisNome).some(function(a){ return nameInTextLoose(a, textUpper); })) return true;
   var toks = nameTokens(comisNome);
   if(toks.length){ return toks.some(function(t){ return textUpper.indexOf(t) >= 0; }); }
   var c = nameCompact(comisNome);
@@ -595,6 +609,31 @@ function App(){
   const [openEmp,setOpenEmp]=useState({});
   const [resumoView,setResumoView]=useState("agencia");
   const [manualNums,setManualNums]=useState({});
+  const [aliases,setAliases]=useState(NAME_ALIASES);
+  const [showAliases,setShowAliases]=useState(false);
+  function updateAliases(o){ NAME_ALIASES = o; saveAliases(o); setAliases(o); }
+  function confirmarMesmaEmpresa(relNomes, docNomes){
+    if(!relNomes.length || !docNomes.length) return;
+    var msg = "Confirmar que são a MESMA empresa?\n\nNo relatório de comissão: " + relNomes.join(" / ") +
+              "\nNo documento (NF/Relatório): " + docNomes.join(" / ") +
+              "\n\nA partir de agora essa troca de nome não será mais apontada como divergência (pode desfazer em \"Nomes equivalentes confirmados\").";
+    if(!window.confirm(msg)) return;
+    var o = JSON.parse(JSON.stringify(aliases));
+    relNomes.forEach(function(r){
+      var k = nameCompact(r); if(!k) return;
+      var e = o[k] || { rel: r, docs: [] };
+      docNomes.forEach(function(d){ if(e.docs.indexOf(d) < 0) e.docs.push(d); });
+      o[k] = e;
+    });
+    updateAliases(o);
+  }
+  function removerEquivalencia(k, d){
+    var o = JSON.parse(JSON.stringify(aliases));
+    if(!o[k]) return;
+    o[k].docs = o[k].docs.filter(function(x){ return x !== d; });
+    if(!o[k].docs.length) delete o[k];
+    updateAliases(o);
+  }
   const [err,setErr]=useState("");
 
   const loadTxt = useCallback(function(fileList){
@@ -703,8 +742,9 @@ function App(){
       return mn ? Object.assign({}, n, {manualNum: mn}) : n;
     });
     var comprovantes = nfs.concat(recList || []);
+    NAME_ALIASES = aliases;
     return reconcile(txtBlocks, totvsRows, comprovantes, tol);
-  },[txtBlocks,totvsRows,nfList,recList,tol,manualNums]);
+  },[txtBlocks,totvsRows,nfList,recList,tol,manualNums,aliases]);
 
   const stats = useMemo(function(){
     if(!results) return null;
@@ -1121,7 +1161,10 @@ function App(){
                 // célula "Razão social / confere?"
                 var razaoCell;
                 if(g.dems.length===0){ razaoCell = "—"; }
-                else if(g.nomeOk){ razaoCell = <span className="tag ok">confere</span>; }
+                else if(g.nomeOk){
+                  var viaAlias = g.dems.some(function(d){ return nameAliases(d.comisNome).length && !g.nfs.some(function(n){ return nameInText(d.comisNome, n.textUpper, true); }); });
+                  razaoCell = <span><span className="tag ok">confere</span>{viaAlias ? <span style={{fontSize:11,color:"var(--gray)"}} title="Troca de nome confirmada por você"> · nome equivalente</span> : null}</span>;
+                }
                 else {
                   razaoCell = (
                     <span>
@@ -1141,11 +1184,20 @@ function App(){
                 if(g.dems.length===0){
                   divergs.push("Não casou com nenhuma comissão carregada" + (g.orfaos.length ? (" — número citado no documento: " + g.orfaos.join(", ")) : "") + ". Confira o número ou o cadastro.");
                 }
+                var relList = uniq(g.dems.map(function(d){return d.comisNome;}).filter(Boolean));
+                var docList = uniq(g.nfs.map(function(n){return n.prestador;}).filter(Boolean));
+                var podeConfirmar = (g.dems.length>0 && !g.nomeOk && valorConfere && relList.length && docList.length);
                 var descRow = divergs.length ? (
                   <tr key={"d"+i} style={{background:"var(--warnbg)"}}>
                     <td></td>
                     <td colSpan={resumida?5:11} style={{fontSize:12,color:"var(--ink)"}}>
                       {divergs.map(function(d,j){ return <div key={j} style={{padding:"1px 0"}}>⚠ {d}</div>; })}
+                      {podeConfirmar ? (
+                        <button className="btn" style={{marginTop:5,padding:"4px 12px",fontSize:12}}
+                          onClick={function(){ confirmarMesmaEmpresa(relList, docList); }}>
+                          ✓ Confirmar: é a mesma empresa (só mudou o nome)
+                        </button>
+                      ) : null}
                     </td>
                   </tr>
                 ) : null;
@@ -1188,7 +1240,7 @@ function App(){
       <header>
         <div className="bar"></div>
         <div>
-          <h1>Checador de Comissão Registrada <span style={{fontSize:12,fontWeight:600,color:"var(--gold)",verticalAlign:"middle"}}>v27</span></h1>
+          <h1>Checador de Comissão Registrada <span style={{fontSize:12,fontWeight:600,color:"var(--gold)",verticalAlign:"middle"}}>v29</span></h1>
           <p>Demonstrativo (TXT) × TOTVS (CO) × Nota Fiscal / Relatório de comissão · Rede Gazeta</p>
         </div>
       </header>
@@ -1234,8 +1286,32 @@ function App(){
               <input type="number" step="0.01" value={tol}
                 onChange={function(e){setTol(parseBRNumber(e.target.value)||0);}} />
             </div>
-            <button className="btn gold" onClick={exportCsv}>Exportar CSV</button>
+            <div style={{display:"flex",gap:8,alignItems:"center"}}>
+              <button className="btn" style={{background:"#fff",color:"var(--navy)",border:"1px solid var(--navy)"}}
+                onClick={function(){ setShowAliases(!showAliases); }}>
+                Nomes equivalentes confirmados ({Object.keys(aliases).reduce(function(a,k){return a + aliases[k].docs.length;},0)})
+              </button>
+              <button className="btn gold" onClick={exportCsv}>Exportar CSV</button>
+            </div>
           </div>
+          {showAliases ? (
+            <div style={{margin:"10px 0",padding:"10px 14px",border:"1px solid #dde3ec",borderRadius:8,background:"#fff",fontSize:13}}>
+              <div style={{fontWeight:600,marginBottom:6}}>Nomes equivalentes confirmados</div>
+              <div style={{color:"var(--gray)",fontSize:12,marginBottom:8}}>Quando o nome do relatório e o do documento estão nesta lista, a razão social é considerada conferida. Fica salvo neste navegador.</div>
+              {Object.keys(aliases).length === 0 ? <div style={{color:"var(--gray)"}}>Nenhum nome confirmado.</div> :
+                Object.keys(aliases).map(function(k){
+                  return aliases[k].docs.map(function(d){
+                    return (
+                      <div key={k+"|"+d} style={{display:"flex",alignItems:"center",gap:10,padding:"3px 0"}}>
+                        <span>No relatório: <b>{aliases[k].rel}</b>  =  no documento: <b>{d}</b></span>
+                        <button className="btn" style={{padding:"2px 10px",fontSize:11,background:"var(--errbg)",color:"var(--err)"}}
+                          onClick={function(){ removerEquivalencia(k, d); }}>remover</button>
+                      </div>
+                    );
+                  });
+                })}
+            </div>
+          ) : null}
 
           <div className="filters">
             {[["ALL","Todos"],["DIVERGE","Divergentes"],["OK","OK"],["SO_TXT","Só no TXT"],["SO_TOTVS","Só no TOTVS"],["PF","Pessoa física"],["PJ","Pessoa jurídica"]].concat(hasComp?[["SEM_NF","Sem NF/Relatório de comissão"],["NF_DIVERGE","Valor diverge"]]:[]).map(function(f){
